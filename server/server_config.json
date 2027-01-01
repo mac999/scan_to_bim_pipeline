@@ -1,0 +1,14 @@
+{
+    "host": "127.0.0.1",
+    "port": 8700,
+    "workers": 1,
+    "jobs_path": "./output/jobs/",
+    "job_timeout": 7200,
+    "max_upload_mb": 4096,
+    "pipeline_config": "./pipeline/config.json",
+    "samples": "input/*/*_scan_to_bim.json",
+    "sbdl_gen_config": "sbdl_gen/sbdl_gen_config.json",
+    "api_key_env": "SCAN2BIM_API_KEY",
+    "python": "",
+    "env": {}
+}
