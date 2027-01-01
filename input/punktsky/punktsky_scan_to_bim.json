@@ -22,6 +22,32 @@
             "type":"geo_to_bim_outdoor",
             "base_point": [724840.0, 6181000.0]
         }
+    ],
+    "pipeline.outdoor_ndsm": [
+        {
+            "type": "pcd_to_dtm",
+            "resolution": 0.2,
+            "classification": "building",
+            "ground_filter": "smrf",
+            "smrf_window": 30.0,
+            "ground_window_size": 6
+        },
+        {
+            "type":"dtm_to_geo",
+            "log_view": false,
+            "simplify_factor": 10.0,
+            "remove_area": 20.0,
+            "extract_method": "ndsm",
+            "height_method": "robust",
+            "robust_ground": "dtm",
+            "height_building_offset": 3.0,
+            "height_ground_offset": 3.0,
+            "max_building_height": 100.0,
+            "output_dataset": "dimension.csv"
+        },
+        {
+            "type":"geo_to_bim_outdoor",
+            "base_point": [724840.0, 6181000.0]
+        }
     ]
 }
-
