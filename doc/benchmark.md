@@ -1,11 +1,12 @@
 # Benchmarks
 
-Three benchmarks in `benchmark/` run the stages the way `pipeline/app.py` does, each stage as its own process, and score what they write. They read the `_log.json` of the stages for counts and run times. Every setting is in a JSON file next to the script; results go to `output/benchmark/<name>/` as `runs.csv`, `summary.json` and figures.
+The benchmarks in `benchmark/` run the stages the way `pipeline/app.py` does, each stage as its own process, and score what they write. They read the `_log.json` of the stages for counts and run times. Every setting is in a JSON file next to the script; results go to `output/benchmark/<name>/` as `runs.csv`, `summary.json` and figures.
 
 ```
 python benchmark/bench_outdoor.py                 # about 5 minutes with 8 workers
 python benchmark/bench_indoor.py                  # needs prepared S3DIS rooms, see below
 python benchmark/bench_sbdl_gen.py                # needs an OpenAI compatible server, ollama by default
+python benchmark/bench_serving.py                 # job server and PESN server, see doc/serving.md
 ```
 
 The numbers below are from January 2027 on one aarch64 machine with an NVIDIA GB10 (PDAL 2.7, PCL 1.14, Open3D 0.18).
