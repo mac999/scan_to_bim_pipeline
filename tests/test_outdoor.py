@@ -1,4 +1,5 @@
-import os, csv
+import os, csv, json
+import numpy as np
 import pytest
 from conftest import run_module, requires_gdal, requires_ifc, requires_open3d
 from fixtures import write_dsm, GROUND, BUILDINGS
@@ -10,10 +11,10 @@ DTM_TO_GEO_ARGS = ['--simplify_factor', 1.0, '--remove_area', 20.0,
                    '--height_building_offset', 3.0, '--height_ground_offset', 3.0,
                    '--max_building_height', 100.0, '--output_dataset', 'dimension.csv']
 
-def run_dtm_to_geo(tmp_path, *extra):
+def run_dtm_to_geo(tmp_path, *extra, dsm=None):
     os.makedirs(tmp_path / 'pcd_to_dtm')
     os.makedirs(tmp_path / 'dtm_to_geo')
-    write_dsm(tmp_path / 'pcd_to_dtm' / 'pcd_to_dtm.tif')
+    (dsm or write_dsm)(tmp_path / 'pcd_to_dtm' / 'pcd_to_dtm.tif')
     ret = run_module('dtm_to_geo/dtm_to_geo.py',
                      '--input', tmp_path / 'pcd_to_dtm' / 'pcd_to_dtm',
                      '--output', tmp_path / 'dtm_to_geo' / 'dtm_to_geo',
@@ -37,6 +38,71 @@ def test_dtm_to_geo_building_height_and_area(tmp_path):
 def test_dtm_to_geo_accepts_old_ground_offset_name(tmp_path):
     rows = run_dtm_to_geo(tmp_path, '--height_ground_offest', 3.0)
     assert len(rows) == len(BUILDINGS)
+
+def read_log(tmp_path):
+    with open(tmp_path / 'dtm_to_geo' / 'dtm_to_geo_log.json') as f:
+        return json.load(f)
+
+def sloped_dsm(path):
+    return write_dsm(path, slope=0.1)
+
+def test_dtm_to_geo_writes_a_log(tmp_path):
+    rows = run_dtm_to_geo(tmp_path)
+    log = read_log(tmp_path)
+    assert log['stage'] == 'dtm_to_geo'
+    assert log['files'][0]['buildings'] == len(rows)
+    assert {'load', 'extract', 'elevation', 'save'} <= set(log['files'][0]['seconds'])
+    assert sorted(b['height'] for b in log['files'][0]['building_list']) == pytest.approx(sorted(float(r['elevation']) for r in rows))
+
+def test_dtm_to_geo_pixel_range_keeps_the_upper_limit(tmp_path):
+    # the scaled raster has the ground at 0, the low roof near 128 and the high roof at 255.
+    # the original threshold keeps both roofs, a range up to 200 keeps only the low one
+    rows = run_dtm_to_geo(tmp_path, '--extract_pixel_max_value', 200, '--extract_method', 'pixel_range')
+    assert len(rows) == 1
+    assert float(rows[0]['elevation']) == pytest.approx(BUILDINGS[0][3] - GROUND, abs=0.01)
+
+def test_dtm_to_geo_ndsm_finds_buildings_on_sloped_ground(tmp_path):
+    rows = run_dtm_to_geo(tmp_path, '--extract_method', 'ndsm', '--ndsm_window', 40.0, '--height_method', 'robust', dsm=sloped_dsm)
+    assert len(rows) == len(BUILDINGS)
+    for row, (c, r, s, h) in zip(sorted(rows, key=lambda r: float(r['area'])), sorted(BUILDINGS, key=lambda b: b[2])):
+        assert float(row['area']) == pytest.approx((s * 0.5) ** 2, rel=0.1)
+        assert float(row['elevation']) == pytest.approx(h - GROUND, abs=0.6)   # the ground rises 0.1 m per pixel under the ring
+    assert read_log(tmp_path)['files'][0]['ground_model'] == 'opening'
+
+def test_dtm_to_geo_threshold_merges_sloped_ground(tmp_path):
+    # the original extraction takes the high end of the slope for a building
+    rows = run_dtm_to_geo(tmp_path, '--extract_pixel_max_value', 255, dsm=sloped_dsm)
+    areas = sorted(float(r['area']) for r in rows)
+    assert not areas or areas[-1] > 2 * (BUILDINGS[1][2] * 0.5) ** 2
+
+def test_dtm_to_geo_robust_height_ignores_a_tree_on_the_ring(tmp_path):
+    # a 12 m tree right next to the first building lifts the highest ring vertex, not the ring percentile
+    def tree_dsm(path):
+        c, r, s, h = BUILDINGS[0]
+        return write_dsm(path, extra=[(c + s, r, 6, 12.0)])
+    robust = run_dtm_to_geo(tmp_path / 'robust', '--height_method', 'robust', dsm=tree_dsm)
+    low = min(robust, key=lambda r: float(r['area']))
+    assert float(low['elevation']) == pytest.approx(BUILDINGS[0][3] - GROUND, abs=0.01)
+    assert float(low['ground']) == pytest.approx(GROUND, abs=0.01)
+
+def test_dtm_to_geo_uses_the_ground_raster_next_to_the_input(tmp_path):
+    def with_ground(path):
+        from osgeo import gdal
+        write_dsm(path, slope=0.1)
+        ds = gdal.Open(str(path))
+        z = ds.GetRasterBand(1).ReadAsArray()
+        ground = GROUND + 0.1 * np.arange(z.shape[1], dtype=np.float32)[None, :].repeat(z.shape[0], axis=0)
+        out = gdal.GetDriverByName('GTiff').CreateCopy(str(path).replace('.tif', '_ground.tif'), ds)
+        out.GetRasterBand(1).WriteArray(ground)
+        out = None
+        return str(path)
+    rows = run_dtm_to_geo(tmp_path, '--extract_method', 'ndsm', '--height_method', 'robust', '--robust_ground', 'dtm', dsm=with_ground)
+    log = read_log(tmp_path)
+    assert len(log['files']) == 1   # the ground raster is not taken as another input
+    assert log['files'][0]['ground_model'].endswith('pcd_to_dtm_ground.tif')
+    assert len(rows) == len(BUILDINGS)
+    for row, (c, r, s, h) in zip(sorted(rows, key=lambda r: float(r['area'])), sorted(BUILDINGS, key=lambda b: b[2])):
+        assert float(row['elevation']) == pytest.approx(h - GROUND - 0.1 * s * 0.5, abs=0.6)   # roof is level, ground under it rises
 
 @requires_ifc
 def test_geo_to_bim_outdoor_writes_one_solid_per_building(tmp_path):

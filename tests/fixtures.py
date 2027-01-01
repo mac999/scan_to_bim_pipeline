@@ -6,12 +6,16 @@ BUILDINGS = [  # (col0, row0, size in pixels, roof elevation)
     (120, 110, 50, 40.0),
 ]
 
-def write_dsm(path, size=200, pixel=0.5, origin=(724840.0, 6181100.0), epsg=25832):
-    # flat ground with box shaped buildings, north up
+def write_dsm(path, size=200, pixel=0.5, origin=(724840.0, 6181100.0), epsg=25832, slope=0.0, extra=()):
+    # ground with box shaped buildings, north up. slope raises the ground by that many meters per pixel
+    # to the east, and the roofs with it. extra: (col0, row0, size, height above ground) of other objects
     from osgeo import gdal, osr
-    z = np.full((size, size), GROUND, dtype=np.float32)
+    ground = GROUND + slope * np.arange(size, dtype=np.float32)[None, :].repeat(size, axis=0)
+    z = ground.copy()
     for c, r, s, h in BUILDINGS:
-        z[r:r + s, c:c + s] = h
+        z[r:r + s, c:c + s] = h + slope * c
+    for c, r, s, h in extra:
+        z[r:r + s, c:c + s] = ground[r:r + s, c:c + s] + h
 
     ds = gdal.GetDriverByName('GTiff').Create(str(path), size, size, 1, gdal.GDT_Float32)
     ds.SetGeoTransform((origin[0], pixel, 0.0, origin[1], 0.0, -pixel))
