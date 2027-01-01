@@ -1,4 +1,4 @@
-import os
+import os, json
 import numpy as np
 import pytest
 from conftest import ROOT, run_module, requires_pdal, has_module
@@ -40,3 +40,20 @@ def test_data_to_format_converts_las_to_pcd(tmp_path):
                      '--output', tmp_path / 'data_to_format', '--output_type', '.pcd', cwd=tmp_path)
     assert ret.returncode == 0, ret.stdout + ret.stderr
     assert os.path.isfile(tmp_path / 'data_to_format.pcd')
+
+def test_pcd_to_dtm_smrf_writes_a_ground_raster_on_the_same_grid(tmp_path):
+    from osgeo import gdal
+    write_las(tmp_path / 'scan.las')
+    ret = run_module('pcd_to_dtm/pcd_to_dtm.py', '--input', tmp_path / 'scan.las', '--output', tmp_path / 'pcd_to_dtm',
+                     '--resolution', 0.5, '--classification', 'building', '--ground_filter', 'smrf',
+                     '--smrf_window', 10.0, '--ground_window_size', 4, cwd=tmp_path)
+    assert ret.returncode == 0, ret.stdout + ret.stderr
+    dsm, ground = gdal.Open(str(tmp_path / 'pcd_to_dtm.tif')), gdal.Open(str(tmp_path / 'pcd_to_dtm_ground.tif'))
+    assert dsm.GetGeoTransform() == ground.GetGeoTransform()
+    assert (dsm.RasterXSize, dsm.RasterYSize) == (ground.RasterXSize, ground.RasterYSize)
+    # the 20 m block is not ground: its cells stay empty or near 10 m in the ground raster
+    z = ground.GetRasterBand(1).ReadAsArray()
+    assert z[z > -9999].max() < 12.0
+    with open(tmp_path / 'pcd_to_dtm_log.json') as f:
+        log = json.load(f)
+    assert log['files'][0]['ground'].endswith('pcd_to_dtm_ground.tif')
