@@ -6,7 +6,7 @@
 # 2022.6. initial
 # 2024.2. update
 # 
-import os, re, argparse, traceback, json, glob, shutil
+import os, sys, re, argparse, traceback, json, glob, shutil, time
 import pipeline, config
 
 # define app
@@ -53,9 +53,20 @@ class application:
 
     def run(self):
         for p in self.pipes:
+            t0 = time.time()
             p.run()
+            p.seconds = round(time.time() - t0, 2)
 
         print('\n* exit pipeline...')
+        return not any(p.failed for p in self.pipes)
+
+    def write_log(self, fname, input_file, json_pipeline, stage):
+        # the job server and scripts read this instead of parsing the console output
+        log = {'input': input_file, 'sbdl': json_pipeline, 'stage': stage,
+               'pipelines': [{'name': p.name, 'failed': p.failed, 'seconds': getattr(p, 'seconds', 0.0),
+                              'stages': p.stage_results} for p in self.pipes]}
+        with open(fname, 'w') as f:
+            json.dump(log, f, indent=1)
 
 def is_data_file(fname, data_ext):
     ext = os.path.splitext(fname)[1]
@@ -72,6 +83,7 @@ def process_multiple_pipeline(args):
 
     files = glob.glob(args.input_path)
     print(files)
+    failed = 0
 
     for file in files:
         if is_data_file(file, data_ext) == False:
@@ -88,9 +100,12 @@ def process_multiple_pipeline(args):
 
         app = application("pcd_pipeline_app")
         app.load(args, json_pipeline, args.stage, file, output)
-        app.run()
+        if not app.run():
+            failed += 1
+        app.write_log(output + 'pipeline_log.json', file, json_pipeline, args.stage)
 
     print('* End Scan to BIM processing.')
+    return failed
 
 def main():
     # load argument 
@@ -104,9 +119,12 @@ def main():
         parser.add_argument('--output_path', type=str, default=config.root_dir + '/output/', required=False)
         args = parser.parse_args() # ["--config", "/home/ktw/projects/pcd_pl/pipeline/config.json", "--pipeline", json_pipeline, "--input", file, "--output", output])
 
-        process_multiple_pipeline(args)
+        failed = process_multiple_pipeline(args)
     except Exception as e:
         traceback.print_exc()
+        failed = 1
+    # nonzero when a stage failed, so callers need not parse the output
+    sys.exit(1 if failed else 0)
 
 if __name__ == "__main__":
     main()

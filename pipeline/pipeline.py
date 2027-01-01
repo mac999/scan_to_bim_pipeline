@@ -8,7 +8,7 @@
 #   2023.1.30, taewook kang, update 
 #   2024.2, update
 
-import os, sys, re, json, subprocess, shutil
+import os, sys, re, json, subprocess, shutil, time
 import config
 
 conf = config.config()
@@ -165,6 +165,8 @@ class pipeline:
     def __init__(self, name, app_conf):
         self.name = name
         self.app_config = app_conf
+        self.stage_results = []
+        self.failed = False
 
     def create_dynamic_pipeline_stage(self, class_name, type_name):
         try:
@@ -249,8 +251,12 @@ class pipeline:
 
         input = conf.get_input_path()
         for idx, p in enumerate(self.pipes):
+            t0 = time.time()
             p.init(input) 
             input = p.run()
+            self.stage_results.append({'stage': p.name, 'active': p.active_run, 'return_code': p.return_code,
+                                       'seconds': round(time.time() - t0, 2)})
             if p.return_code != 0:
                 print(f'{p.name} failed with exit code {p.return_code}. stop {self.name}')
+                self.failed = True
                 break

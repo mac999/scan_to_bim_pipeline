@@ -152,3 +152,16 @@ def test_docker_stage_maps_a_relative_input_path(tmp_path, monkeypatch):
 def test_failed_docker_run_stops_pipeline(tmp_path, monkeypatch):
     ret = fake_docker(tmp_path, monkeypatch, exit_code=3)
     assert 'pcd_to_seg_ml failed with exit code 3' in ret.stdout
+
+def test_pipeline_log_and_exit_code(tmp_path):
+    import json
+    make_stage(tmp_path / 'bin_root', 'first_stage')
+    make_stage(tmp_path / 'bin_root', 'second_stage', exit_code=3)
+    ret = run_app(tmp_path, [{'type': 'first_stage'}, {'type': 'second_stage'}])
+    assert ret.returncode == 1
+    with open(tmp_path / 'output' / 'sample' / 'pipeline_log.json') as f:
+        log = json.load(f)
+    pipe = log['pipelines'][0]
+    assert pipe['name'] == 'pipeline.test' and pipe['failed']
+    assert [(s['stage'], s['return_code']) for s in pipe['stages']] == [('first_stage', 0), ('second_stage', 3)]
+    assert all(s['seconds'] >= 0 for s in pipe['stages'])
