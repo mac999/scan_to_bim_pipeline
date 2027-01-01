@@ -38,6 +38,7 @@ dependencies:
   - rasterio
   - simplekml
   - opencv
+  - jasper<4.3       # opencv 4.10 links libjasper.so.7, which jasper 4.3 no longer ships
   - ifcopenshell
   - tqdm
   - pyyaml
