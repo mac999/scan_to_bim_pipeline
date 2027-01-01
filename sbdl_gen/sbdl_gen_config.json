@@ -1,0 +1,12 @@
+{
+    "api_base": "http://localhost:11434/v1",
+    "model": "qwen2.5-coder:14b",
+    "api_key_env": "SBDL_GEN_API_KEY",
+    "temperature": 0.0,
+    "max_tokens": 4096,
+    "json_mode": false,
+    "max_retries": 2,
+    "timeout": 300,
+    "doc": "doc/sbdl.md",
+    "examples": "input/*/*_scan_to_bim.json"
+}
