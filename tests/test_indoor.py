@@ -85,3 +85,11 @@ def test_geo_to_bim_indoor_writes_ifc_elements(tmp_path):
     for e in ifc.by_type('IfcWall') + ifc.by_type('IfcSlab') + ifc.by_type('IfcCovering'):
         assert e.Representation is not None
         assert e.ContainedInStructure
+
+def test_pcd_to_clean_reads_point_clouds_only(tmp_path):
+    write_pcd(tmp_path / 'seg_@0.pcd', plane_points([0, 0, 0], [2, 0, 0], [0, 2, 0]))
+    (tmp_path / 'seg_log.json').write_text('{"stage": "pcd_to_seg"}')
+    ret = run_module('pcd_to_clean/pcd_to_clean.py', '--input', tmp_path / 'seg', '--output', tmp_path / 'clean',
+                     '--nb_radius_points', 0, cwd=tmp_path)
+    assert ret.returncode == 0, ret.stdout + ret.stderr
+    assert sorted(os.listdir(tmp_path)) == ['clean_@0.pcd', 'seg_@0.pcd', 'seg_log.json']

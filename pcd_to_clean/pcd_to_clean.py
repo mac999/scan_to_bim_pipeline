@@ -43,7 +43,8 @@ def main():
     args = parser.parse_args() # ["--voxel_down_size", "0.02", "--nb_radius_points", "100", "--nb_radius", "0.2", "--input", "/home/ktw/Projects/pcd_pl/output/pcd_to_seg*.pcd", "--output", "/home/ktw/Projects/pcd_pl/output/pcd_to_clean"])
 
     try:
-        files = glob.glob(args.input + "*")
+        # only point clouds. the stage before may also leave its log or other files next to them
+        files = [f for f in glob.glob(args.input + "*") if os.path.splitext(f)[1].lower() in ('.pcd', '.ply', '.xyz', '.pts', '.las', '.laz')]
         print("input files = ", files)
 
         for index, infile in enumerate(files): 
