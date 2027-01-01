@@ -140,6 +140,8 @@ class pipeline_stage:
                 value = str(self.stage_config[param])
                 if param == "pdal_pipeline":
                     value = root_path + value
+                # lets a stage read what an earlier stage or pipeline wrote for the same input
+                value = value.replace('$output_path/', conf.get_output_path())
                 exec_cmd.append("--" + param)
                 exec_cmd.append(value)
 

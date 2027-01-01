@@ -50,6 +50,13 @@ def test_stages_run_in_order_and_chain_output(tmp_path):
     expected_input = str(tmp_path) + '/output/sample/first_stage/first_stage'
     assert repr(expected_input) in second_args
 
+def test_output_path_token_points_at_the_output_of_the_input(tmp_path):
+    make_stage(tmp_path / 'bin_root', 'first_stage')
+    ret = run_app(tmp_path, [{'type': 'first_stage', 'label_cloud': '$output_path/pcd_to_seg_ml/pcd_to_seg_ml.las'}])
+    assert ret.returncode == 0, ret.stdout + ret.stderr
+    args = (tmp_path / 'output' / 'sample' / 'first_stage' / 'first_stage_args.json').read_text()
+    assert repr(str(tmp_path) + '/output/sample/pcd_to_seg_ml/pcd_to_seg_ml.las') in args
+
 def test_failed_stage_stops_pipeline(tmp_path):
     make_stage(tmp_path / 'bin_root', 'first_stage', exit_code=2)
     make_stage(tmp_path / 'bin_root', 'second_stage')
