@@ -161,6 +161,21 @@ For large clouds pcd_to_cylinder searches a grid of tiles, each with a margin ar
 python pcd_to_cylinder/pcd_to_cylinder.py --input ./output/mep/clean --output ./output/mep/cyl --tiles "[2, 2]" --tile_workers 4</br>
 On the sample, 2 x 2 tiles in 4 processes take 32 s instead of 37 s and differ from the whole cloud run no more than two runs with other random seeds do. See the large point clouds section of [doc/pipe.md](./doc/pipe.md).</br>
 
+# indoor and outdoor options, point labels
+The conference_room1 SBDL has two more indoor pipelines. `indoor_level` splits each plane into its separate parts (`cluster_tolerance` of pcd_to_seg) and keeps tables and shelves out of the slabs (`horizontal_rule` relative of geo_to_bim_indoor). `indoor_ml` also takes the label of each segment from the point classes of pcd_to_seg_ml, written by `docker_ML_pesn` before:</br>
+python ./pipeline/app.py --input_path "./input/conference_room1/*.pcd" --stage docker_ML_pesn</br>
+python ./pipeline/app.py --input_path "./input/conference_room1/*.pcd" --stage indoor_ml</br>
+`docker_ML_pesn` runs PointEdgeSegNet in the image built by docker/build_docker_pesn. The punktsky SBDL has `outdoor_ndsm`, which takes buildings by their height above a ground model from PDAL smrf instead of by gray level, and estimates base and roof from all cells of the footprint. The parameters are in [doc/sbdl.md](./doc/sbdl.md), measured results in [doc/benchmark.md](./doc/benchmark.md).</br>
+
+# SBDL from a request
+sbdl_gen writes an SBDL file from a request in plain language, with an LLM behind an OpenAI compatible API (a local ollama server by default, see sbdl_gen/sbdl_gen_config.json). The stages and parameters it may use are read from the stage programs and doc/sbdl.md, and the answer is checked against them and sent back with the errors until it passes:</br>
+python sbdl_gen/sbdl_gen.py --request "indoor walls, floor and ceiling to IFC, no tables as slabs" --output ./input/room/room_scan_to_bim.json</br>
+python sbdl_gen/sbdl_gen.py --validate ./input/room/room_scan_to_bim.json</br>
+
+# benchmark
+benchmark/ has an outdoor benchmark on synthetic airborne scans, an indoor benchmark on S3DIS rooms and synthetic rooms, and a benchmark of sbdl_gen over several models. Each runs the stages as the pipeline does and reads their `_log.json`. Setup and results are in [doc/benchmark.md](./doc/benchmark.md).</br>
+<img width="720" src="./doc/benchmark/synthetic_family.png"/></br>
+
 # options and configuration files
 Each stage is a program, and the keys of a stage in the SBDL file are its command line options, so a stage can also be run by itself with `--input`, `--output` and the same parameters. Tunable values and standards are kept out of the code:</br>
 
@@ -202,10 +217,11 @@ SBDL concept diagram and [UML](./doc/SAD.uml) architecture.</br>
 | v0.6 | 2026.7 | Python 3.11, Shapely 2 and NumPy 1.24 support. CMake uses find_package(PCL). Fixes in elevation sampling, the height axis of object classification and point density. |
 | v0.6.1 | 2026.11 | A failed stage stops its pipeline. ifcopenshell 0.8 support. Outdoor IFC keeps map coordinates (IfcMapConversion) and ground elevation. Indoor IFC output (IfcWall, IfcSlab, IfcCovering), with planes joined at shared edges and corners (corner_buffer). Options moved to config.json and stage parameters, see [doc/sbdl.md](./doc/sbdl.md). environment.yml and tests. |
 | v0.7 | 2026.11 | Pipe stages after Kang et al. 2020 (Appl. Sci. 10, 7422): RANSAC cylinder extraction (pcd_to_cylinder), straight pipes and elbows with nominal sizes (cylinder_to_pipe), IfcPipeSegment and IfcPipeFitting by mapping rules (geo_to_bim_pipe). Pipe standard and mapping rules are JSON files. pcd_to_clean reads LAS and LAZ. Tiled cylinder search for large clouds. Shape rules on pipe axis angles and length per diameter, stage logs of rejected shapes. MEP sample scan of the KICT zero energy building, see [doc/pipe.md](./doc/pipe.md). |
+| v0.8 | 2027.1 | Outdoor: buildings by height above a ground model (PDAL smrf or grey opening) and base and roof from percentiles of all footprint cells (dtm_to_geo extract_method, height_method, pcd_to_dtm ground_filter). Indoor: tables and shelves kept out of slabs (horizontal_rule), planes split into separate parts (pcd_to_seg cluster_tolerance), segment labels from pcd_to_seg_ml point classes (label_cloud). PointEdgeSegNet model file and docker image for pcd_to_seg_ml. `$output_path/` in stage parameters. Stage logs for pcd_to_dtm, dtm_to_geo, pcd_to_seg and geo_to_bim_indoor. sbdl_gen and benchmarks, see [doc/benchmark.md](./doc/benchmark.md). |
 
 <p align="center"><img width="309" src="./doc/indoor_ml.JPG"/><img width="411" src="./doc/indoor_perform1.JPG"/></p>
 
-Planned: MLOps for outdoor object training, SBDL authoring with visual flow programming or an LLM, a Revit plugin that builds elements from the pcd_to_bbox family mapping, and a scan data processing app on top of the pipeline.</br>
+Planned: MLOps for outdoor object training, SBDL authoring with visual flow programming, a Revit plugin that builds elements from the pcd_to_bbox family mapping, and a scan data processing app on top of the pipeline.</br>
 
 # license
 MIT license.</br></br>
