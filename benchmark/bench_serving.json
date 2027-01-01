@@ -1,0 +1,28 @@
+{
+    "output_dir": "output/benchmark/serving",
+    "label_map": "geo_to_bim_indoor/label_map.json",
+    "class_names": ["ceiling", "floor", "wall", "beam", "column", "window", "door", "table", "chair", "sofa",
+                    "bookcase", "board", "clutter"],
+    "s3dis": {
+        "cache": "output/benchmark/s3dis_area5",
+        "rooms": ["conferenceRoom_1", "conferenceRoom_3", "office_1", "office_2", "office_3", "office_4",
+                  "office_5", "office_6", "office_7", "office_8", "WC_1", "WC_2", "pantry_1", "storage_1",
+                  "lobby_1", "hallway_8"]
+    },
+    "pesn": {
+        "model": "model_pesn_room.json",
+        "env": {"PESN_ROOT": "", "PESN_PYTHON": ""},
+        "server_url": "",
+        "port": 8711
+    },
+    "jobs": {
+        "port": 8712,
+        "input": "input/conference_room1/conference_room1.pcd",
+        "sample": "conference_room1",
+        "pipeline": "pipeline.indoor_rule",
+        "count": 8,
+        "workers": [1, 2, 4],
+        "ml_pipeline": "pipeline.pesn_local,pipeline.indoor_ml",
+        "ml_count": 4
+    }
+}
