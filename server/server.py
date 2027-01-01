@@ -176,7 +176,7 @@ class job_store:
         return job
 
     def pick_pipeline(self, keys, pipeline):
-        # several pipelines are given comma separated and run in the order of the SBDL
+        # several pipelines are given comma separated and run in that order
         if pipeline:
             names = [n.strip() for n in pipeline.split(',') if n.strip()]
             missing = [n for n in names if n not in keys]
@@ -212,32 +212,39 @@ class job_store:
                             sbdl_gen_seconds=gen['seconds'])
             if self.jobs[job_id]['status'] == 'cancelled':
                 return
-            cmd = [self.conf.get('python') or sys.executable, os.path.join(ROOT, 'pipeline', 'app.py'),
-                   '--config', resolve(self.conf['pipeline_config']),
-                   '--pipeline', sbdl_file,
-                   '--stage', '^(' + '|'.join(re.escape(n) for n in job['pipeline'].split(',')) + ')$',
-                   '--input_path', os.path.join(jdir, 'input', job['input']),
-                   '--output_path', os.path.join(jdir, 'output') + '/']
             env = dict(os.environ, **{k: str(v) for k, v in self.conf.get('env', {}).items()})
             env['PYTHONUNBUFFERED'] = '1'
-            proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, env=env,
-                                    start_new_session=True)	# a cancel kills the stages as well
-            with self.lock:
-                self.procs[job_id] = proc
-            try:
-                code = proc.wait(timeout=float(self.conf.get('job_timeout', 7200)))
-                error = None if code == 0 else f'app.py exit code {code}'
-            except subprocess.TimeoutExpired:
-                self.kill(proc)
-                code, error = -1, f'timeout after {self.conf.get("job_timeout")} s'
-            finally:
+            deadline = time.time() + float(self.conf.get('job_timeout', 7200))
+            stages, code, error = [], 0, None
+            # one app.py run per pipeline in the order given, since a later pipeline may read what an earlier wrote
+            for name in job['pipeline'].split(','):
+                cmd = [self.conf.get('python') or sys.executable, os.path.join(ROOT, 'pipeline', 'app.py'),
+                       '--config', resolve(self.conf['pipeline_config']),
+                       '--pipeline', sbdl_file,
+                       '--stage', '^' + re.escape(name) + '$',
+                       '--input_path', os.path.join(jdir, 'input', job['input']),
+                       '--output_path', os.path.join(jdir, 'output') + '/']
+                proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, env=env,
+                                        start_new_session=True)	# a cancel kills the stages as well
                 with self.lock:
-                    self.procs.pop(job_id, None)
-            if self.jobs[job_id]['status'] == 'cancelled':
-                return
-            stages = self.read_stages(job)
-            if error is None and any(s['return_code'] != 0 for s in stages):
-                error = 'a stage failed'
+                    self.procs[job_id] = proc
+                try:
+                    code = proc.wait(timeout=max(deadline - time.time(), 1))
+                    error = None if code == 0 else f'app.py exit code {code} in {name}'
+                except subprocess.TimeoutExpired:
+                    self.kill(proc)
+                    code, error = -1, f'timeout after {self.conf.get("job_timeout")} s in {name}'
+                finally:
+                    with self.lock:
+                        self.procs.pop(job_id, None)
+                if self.jobs[job_id]['status'] == 'cancelled':
+                    return
+                stages += [dict(s, pipeline=name) for s in self.read_stages(job)]
+                self.update(job, stages=stages)
+                if error is None and any(s['return_code'] != 0 for s in stages):
+                    error = 'a stage failed in ' + name
+                if error is not None:
+                    break
             self.update(job, status='done' if error is None else 'failed', error=error, stages=stages,
                         return_code=code)
         except Exception as e:

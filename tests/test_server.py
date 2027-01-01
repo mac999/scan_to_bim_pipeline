@@ -91,10 +91,14 @@ def test_failed_stage_fails_the_job(client):
     assert job['stages'][0]['return_code'] == 2
     assert 'exit code 1' in job['error']
 
-def test_several_pipelines_run_in_sbdl_order(client):
-    job = wait(client, submit(client, sbdl=SBDL, pipeline='pipeline.second, pipeline.first').json()['id'])
-    assert [s['stage'] for s in job['stages']] == ['stage_a', 'stage_b', 'stage_fail']
-    assert job['status'] == 'failed'
+def test_several_pipelines_run_in_the_given_order(client):
+    job = wait(client, submit(client, sbdl=SBDL, pipeline='pipeline.first, pipeline.second').json()['id'])
+    assert [(s['pipeline'], s['stage']) for s in job['stages']] == [
+        ('pipeline.first', 'stage_a'), ('pipeline.first', 'stage_b'), ('pipeline.second', 'stage_fail')]
+    assert job['status'] == 'failed' and 'pipeline.second' in job['error']
+    # a failed pipeline stops the ones after it
+    job = wait(client, submit(client, sbdl=SBDL, pipeline='pipeline.second,pipeline.first').json()['id'])
+    assert [s['stage'] for s in job['stages']] == ['stage_fail']
 
 def test_sbdl_with_several_pipelines_needs_a_choice(client):
     r = submit(client, sbdl=SBDL)
