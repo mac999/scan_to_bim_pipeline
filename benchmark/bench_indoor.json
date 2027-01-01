@@ -1,0 +1,44 @@
+{
+    "output_dir": "output/benchmark/indoor",
+    "workers": 8,
+    "sbdl": "input/conference_room1/conference_room1_scan_to_bim.json",
+    "pipeline": "pipeline.indoor_rule",
+    "label_map": "geo_to_bim_indoor/label_map.json",
+    "class_names": ["ceiling", "floor", "wall", "beam", "column", "window", "door", "table", "chair", "sofa",
+                    "bookcase", "board", "clutter"],
+    "s3dis": {
+        "cache": "output/benchmark/s3dis_area5",
+        "rooms": ["conferenceRoom_1", "conferenceRoom_3", "office_1", "office_2", "office_3", "office_4",
+                  "office_5", "office_6", "office_7", "office_8", "WC_1", "WC_2", "pantry_1", "storage_1",
+                  "lobby_1", "hallway_8"]
+    },
+    "ml": {
+        "model": "model_pesn_room.json",
+        "python": "",
+        "env": {"PESN_ROOT": "", "PESN_PYTHON": ""}
+    },
+    "synthetic": {
+        "rooms": 16,
+        "seed_offset": 500,
+        "room_width": [3.5, 6.0],
+        "room_depth": [4.0, 7.0],
+        "room_height": [2.6, 3.2],
+        "partition": 0.3,
+        "spacing": 0.02,
+        "noise": 0.005,
+        "tables": [1, 4],
+        "table_height": 0.75,
+        "cabinet_ratio": 0.6
+    },
+    "methods": [
+        {"name": "rule", "label": "original rule"},
+        {"name": "relative", "label": "7 level rule",
+         "stages": {"geo_to_bim_indoor": {"horizontal_rule": "relative"}}},
+        {"name": "cluster", "label": "7 + 8 plane parts",
+         "stages": {"pcd_to_seg": {"cluster_tolerance": 0.2, "cluster_min_points": 100},
+                    "geo_to_bim_indoor": {"horizontal_rule": "relative"}}},
+        {"name": "ml", "label": "7 + 8 + 10 PESN labels", "ml": true,
+         "stages": {"pcd_to_seg": {"cluster_tolerance": 0.2, "cluster_min_points": 100},
+                    "geo_to_bim_indoor": {"horizontal_rule": "relative", "label_cloud": "$label_cloud"}}}
+    ]
+}

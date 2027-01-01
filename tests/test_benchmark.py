@@ -4,7 +4,7 @@ import pytest
 from conftest import ROOT, requires_gdal
 
 sys.path.insert(0, os.path.join(ROOT, 'benchmark'))
-import bench_lib, outdoor_scene
+import bench_lib, outdoor_scene, indoor_scene
 
 def test_mask_scores():
     truth = np.zeros((10, 10), bool)
@@ -79,3 +79,12 @@ def test_score_of_the_truth_is_perfect():
     s = bench_outdoor.score(buildings, scene['truth'], origin, 0.5)
     assert s['iou'] > 0.97 and s['instance_f1'] == 1.0
     assert s['height_mae'] < 1e-6 and s['volume_iou'] > 0.97
+
+def test_room_pair_labels_and_instances():
+    conf = {'room_width': [4, 4], 'room_depth': [5, 5], 'room_height': [3, 3], 'partition': 0.3, 'spacing': 0.1,
+            'noise': 0.0, 'tables': [1, 2], 'table_height': 0.75, 'cabinet_ratio': 0.0}
+    xyz, label, inst = indoor_scene.make_room_pair(0, conf)
+    assert set(np.unique(label)) == {0, 1, 2, 7}
+    walls = np.unique(inst[label == 2])
+    assert len(walls) == 8    # four walls per room, the partition counted once per side
+    assert np.allclose(xyz[label == 7][:, 2], 0.75)
