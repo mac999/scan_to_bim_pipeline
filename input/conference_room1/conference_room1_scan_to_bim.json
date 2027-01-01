@@ -116,5 +116,12 @@
             "polygon_tolerance": 0.05,
             "corner_reach": 1.0
         }
+    ],
+    "pipeline.pesn_local": [
+        {
+            "type": "pcd_to_seg_ml",
+            "model": "model_pesn_room.json",
+            "output_format": "las"
+        }
     ]
 }
