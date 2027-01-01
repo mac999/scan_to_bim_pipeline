@@ -155,3 +155,55 @@ def test_log_lists_the_class_names(tmp_path, monkeypatch):
         log = json.load(f)
     assert log['class_names'][:3] == ['ceiling', 'floor', 'wall']
     assert log['files'][0]['seconds'] >= 0
+
+def start_pesn_server(tmp_path, classes=13):
+    import threading, pesn_server
+    info = {'model': 'fake', 'ckpt': 'fake.pth', 'device': 'cpu', 'class_names': ['c%d' % i for i in range(classes)]}
+    server = pesn_server.make_server(lambda xyz, rgb: (by_height(xyz, rgb), 1), info, port=0,
+                                     log_file=str(tmp_path / 'server_log.jsonl'))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, 'http://127.0.0.1:%d' % server.server_address[1]
+
+def test_pesn_server_labels_the_stage_input(tmp_path):
+    import laspy
+    server, url = start_pesn_server(tmp_path)
+    try:
+        # no checkout: with a server the stage needs only the url
+        model = write_json(tmp_path / 'model.json', dict(stage().load_model_file('model_pesn_room.json'),
+                                                         pesn_root=str(tmp_path / 'missing'), server=url))
+        points, colors = room_points()
+        write_colored_pcd(tmp_path / 'room.pcd', points, colors)
+        ret = run_module('pcd_to_seg_ml/pcd_to_seg_ml.py', '--input', tmp_path / 'room', '--output', tmp_path / 'seg', '--model', model)
+        assert ret.returncode == 0, ret.stdout + ret.stderr
+    finally:
+        server.shutdown()
+    las = laspy.read(str(tmp_path / 'seg.las'))
+    assert (np.asarray(las.classification) == by_height(np.asarray(las.xyz), None)).all()
+    with open(tmp_path / 'seg_log.json') as f:
+        assert json.load(f)['backend'] == 'pesn_server ' + url
+    with open(tmp_path / 'server_log.jsonl') as f:
+        records = [json.loads(line) for line in f]
+    assert len(records) == 1 and records[0]['points'] == len(points)
+
+def test_pesn_server_with_other_classes_is_refused(tmp_path, monkeypatch):
+    server, url = start_pesn_server(tmp_path, classes=5)
+    try:
+        monkeypatch.setenv('PESN_SERVER', url)
+        with pytest.raises(ValueError, match='5 classes'):
+            stage().load_predictor(stage().load_model_file('model_pesn_room.json'))
+    finally:
+        server.shutdown()
+
+def test_pesn_server_rejects_bad_input(tmp_path):
+    import io, urllib.request, urllib.error
+    server, url = start_pesn_server(tmp_path)
+    try:
+        with urllib.request.urlopen(url + '/health') as r:
+            assert json.load(r)['requests'] == 0
+        buf = io.BytesIO()
+        np.savez(buf, points=np.zeros((10, 2)))
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(url + '/predict', data=buf.getvalue()))
+        assert e.value.code == 400
+    finally:
+        server.shutdown()

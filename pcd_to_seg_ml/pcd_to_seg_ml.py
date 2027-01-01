@@ -1,6 +1,6 @@
 # title: pcd to seg ml
 # author: taewook kang
-# version: 1.2.0
+# version: 1.3.0
 # email: laputa99999@gmail.com
 # date: 2023.9.1, 2026.11, 2027.1
 # desc: labels every point of the input clouds with a deep learning segmentation model and writes
@@ -8,9 +8,10 @@
 #       the model, checkpoint, input feature and classes come from the --model file.
 #       <output>_log.json lists the parameters and the point count of each class.
 #       framework open3d_ml needs open3d.ml with torch (docker/build_docker_open3d). framework pesn runs
-#       PointEdgeSegNet inference.py --domain from pesn_root as a separate process (docker/build_docker_pesn)
+#       PointEdgeSegNet inference.py --domain from pesn_root as a separate process (docker/build_docker_pesn),
+#       or sends the points to pesn_server.py when PESN_SERVER or "server" in the model file is set
 
-import os, sys, json, glob, argparse, subprocess, tempfile, time, urllib.request
+import os, sys, io, json, glob, argparse, subprocess, tempfile, time, urllib.request
 import numpy as np
 import open3d as o3d
 lib_path = os.path.dirname(os.path.abspath(__file__)) + "/../lib"
@@ -99,9 +100,36 @@ def load_pesn_predictor(model):
         return labels
     return predict
 
+def load_pesn_server_predictor(url, model):
+    url = url.rstrip('/')
+    timeout = float(model.get('server_timeout', 1800))
+    # a wrong url or another checkpoint behind it should fail before the first file, not after it
+    try:
+        with urllib.request.urlopen(url + '/health', timeout=30) as r:
+            info = json.load(r)
+    except Exception as e:
+        raise ValueError(f'pesn server {url} not reachable: {e}')
+    if len(info.get('class_names', [])) != len(model['classes']):
+        raise ValueError(f"pesn server {url} has {len(info.get('class_names', []))} classes, the model file {len(model['classes'])}")
+    print('pesn server ', url, info.get('ckpt'), info.get('device'))
+
+    def predict(points, feat):
+        buf = io.BytesIO()
+        np.savez(buf, points=np.asarray(points, dtype=np.float64), rgb=np.asarray(feat, dtype=np.float64))
+        req = urllib.request.Request(url + '/predict', data=buf.getvalue(),
+                                     headers={'Content-Type': 'application/octet-stream'})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            labels = np.load(io.BytesIO(r.read()), allow_pickle=False)['labels']
+        if len(labels) != len(points):
+            raise RuntimeError(f'pesn server returned {len(labels)} labels for {len(points)} points')
+        return labels
+    predict.backend = 'pesn_server ' + url
+    return predict
+
 def load_predictor(model):
     if model['framework'] == 'pesn':
-        return load_pesn_predictor(model)
+        url = os.environ.get('PESN_SERVER') or model.get('server', '')
+        return load_pesn_server_predictor(url, model) if url else load_pesn_predictor(model)
     import torch
     import open3d.ml as _ml3d
     import open3d.ml.torch as ml3d
@@ -184,9 +212,11 @@ def main():
 
     model = load_model_file(args.model)
     print('model = ', model['name'])
-    results = segment_files(files, args.output, model, load_predictor(model), args.output_format, args.color)
+    predict = load_predictor(model)
+    results = segment_files(files, args.output, model, predict, args.output_format, args.color)
 
     log = {'stage': 'pcd_to_seg_ml', 'parameters': vars(args), 'model': model['name'],
+           'backend': getattr(predict, 'backend', model['framework']),
            'class_names': [c['name'] for c in model['classes']], 'files': results}
     with open(args.output + '_log.json', 'w') as f:
         json.dump(log, f, indent=1)
