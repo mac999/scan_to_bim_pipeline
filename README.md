@@ -173,8 +173,44 @@ python sbdl_gen/sbdl_gen.py --request "indoor walls, floor and ceiling to IFC, n
 python sbdl_gen/sbdl_gen.py --validate ./input/room/room_scan_to_bim.json</br>
 
 # benchmark
-benchmark/ has an outdoor benchmark on synthetic airborne scans, an indoor benchmark on S3DIS rooms and synthetic rooms, and a benchmark of sbdl_gen over several models. Each runs the stages as the pipeline does and reads their `_log.json`. Setup and results are in [doc/benchmark.md](./doc/benchmark.md).</br>
+benchmark/ has an outdoor benchmark on synthetic airborne scans, an indoor benchmark on S3DIS rooms and synthetic rooms, and a benchmark of sbdl_gen over several models. Each runs the stages as the pipeline does and reads their `_log.json`. Setup, all numbers and the statistics are in [doc/benchmark.md](./doc/benchmark.md).</br>
+
+**Outdoor buildings** (`pipeline.outdoor_ground` against `pipeline.outdoor_ndsm`). 24 synthetic scans of 120 x 120 m on flat, hilly and dense ground, each in five settings: clean, 0.2 m vertical noise, 25 % of the points, a 20 % strip removed, and all of it with outliers.
+
+| method | footprint IoU | 3D volume IoU | height MAE |
+|---|---|---|---|
+| original (gray threshold, highest vertex) | 0.426 | 0.344 | 7.59 m |
+| height above smrf ground (`extract_method` ndsm) | 0.678 | 0.388 | 6.92 m |
+| and base and roof from footprint cells (`height_method` robust) | 0.678 | 0.647 | 1.18 m |
+
 <img width="720" src="./doc/benchmark/synthetic_family.png"/></br>
+<img width="720" src="./doc/benchmark/example_scene.png"/></br>
+The original extraction holds on flat ground and takes the high end of a slope for a building. Green cells are hits, red false, blue missed.</br>
+
+**Indoor walls, floors and ceilings** (`pipeline.indoor_rule`, `indoor_level` and `indoor_ml`). 16 rooms of S3DIS Area 5 and 16 synthetic room pairs. Segment accuracy is the share of segment points whose label matches their true class.
+
+| method | segment accuracy | level segments exported as slab by mistake, per room | surface instance F1, synthetic |
+|---|---|---|---|
+| original rule | 0.727 | 0.69 | 0.140 |
+| level rule (`horizontal_rule` relative) | 0.778 | 0.00 | 0.140 |
+| and plane parts (`cluster_tolerance` 0.2) | 0.781 | 0.44 | 0.486 |
+| and PointEdgeSegNet point labels (`label_cloud`) | 0.836 | 0.12 | |
+
+<img width="720" src="./doc/benchmark/indoor_s3dis.png"/></br>
+
+**Point labels** (`pcd_to_seg_ml` with `model_pesn_room.json`) on the same 16 rooms: overall accuracy 0.846, mean IoU 0.711, about 20 s per room on one GPU.</br>
+<img width="720" src="./doc/benchmark/ml_points.png"/></br>
+
+**SBDL from a request** (`sbdl_gen`). 12 requests in Korean and English, local models on ollama, two repairs at most.
+
+| model | valid after repair | stage list right | parameters right | seconds per request |
+|---|---|---|---|---|
+| qwen2.5-coder:14b (default) | 1.00 | 0.83 | 0.95 | 13.7 |
+| qwen3:14b | 1.00 | 0.92 | 1.00 | 91.8 |
+| gemma2:9b | 1.00 | 0.67 | 0.68 | 19.2 |
+| llama3.1:8b | 0.50 | 0.58 | 0.23 | 19.8 |
+
+<img width="720" src="./doc/benchmark/sbdl_gen.png"/></br>
 
 # options and configuration files
 Each stage is a program, and the keys of a stage in the SBDL file are its command line options, so a stage can also be run by itself with `--input`, `--output` and the same parameters. Tunable values and standards are kept out of the code:</br>
