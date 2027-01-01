@@ -1,0 +1,56 @@
+{
+    "output_dir": "output/benchmark/outdoor",
+    "workers": 8,
+    "scene": {
+        "extent": 120.0,
+        "grid": 0.5,
+        "density": 8.0,
+        "noise": 0.03,
+        "origin": [500000.0, 5400000.0],
+        "epsg": 25832,
+        "seeds": 8,
+        "seed_offset": 2027
+    },
+    "families": [
+        {"name": "flat", "terrain": "flat", "buildings": 9, "size": [10, 24], "height": [4, 18],
+         "gable": [1.0, 3.0], "gable_ratio": 0.3, "l_shape": 0.3, "trees": 8},
+        {"name": "hilly", "terrain": "hilly", "slope": [0.13, 0.08], "relief": [2.5, 45.0], "buildings": 9,
+         "size": [10, 24], "height": [4, 18], "gable": [1.0, 3.0], "gable_ratio": 0.5, "l_shape": 0.3, "trees": 14},
+        {"name": "dense", "terrain": "hilly", "slope": [0.06, 0.04], "relief": [1.5, 60.0], "buildings": 14,
+         "size": [14, 30], "height": [6, 30], "gable": [1.0, 3.0], "gable_ratio": 0.2, "l_shape": 0.4,
+         "courtyard": 0.3, "axis_aligned": 0.7, "gap": 3.0, "trees": 14}
+    ],
+    "settings": [
+        {"name": "clean"},
+        {"name": "z_noise_0.2", "z_noise": 0.2},
+        {"name": "retain_25", "retain": 0.25},
+        {"name": "strip_20", "strip": 0.2},
+        {"name": "combined", "retain": 0.25, "z_noise": 0.2, "strip": 0.1, "outliers": 0.01}
+    ],
+    "pcd_to_dtm": {
+        "plain": {"resolution": 0.5, "classification": "building"},
+        "smrf": {"resolution": 0.5, "classification": "building", "ground_filter": "smrf",
+                 "smrf_window": 30.0, "ground_window_size": 6}
+    },
+    "dtm_to_geo_common": {
+        "simplify_factor": 4.0, "remove_area": 20.0,
+        "extract_pixel_min_value": 60, "extract_pixel_max_value": 200,
+        "height_building_offset": 2.0, "height_ground_offset": 2.0,
+        "max_building_height": 100.0, "output_dataset": "dimension.csv"
+    },
+    "methods": [
+        {"name": "legacy", "label": "original (threshold, vertex max)", "dtm": "plain",
+         "params": {}},
+        {"name": "a1_range", "label": "A1 pixel range", "dtm": "plain",
+         "params": {"extract_method": "pixel_range"}},
+        {"name": "a3_robust", "label": "A3 robust heights", "dtm": "plain",
+         "params": {"height_method": "robust"}},
+        {"name": "a4_ndsm_open", "label": "A4 nDSM, opening ground", "dtm": "plain",
+         "params": {"extract_method": "ndsm", "ndsm_window": 40.0}},
+        {"name": "a4_ndsm_smrf", "label": "A4 nDSM, smrf ground", "dtm": "smrf",
+         "params": {"extract_method": "ndsm"}},
+        {"name": "combined", "label": "A3 + A4 (smrf, robust, dtm base)", "dtm": "smrf",
+         "params": {"extract_method": "ndsm", "height_method": "robust", "robust_ground": "dtm"}}
+    ],
+    "external_scenes": []
+}
