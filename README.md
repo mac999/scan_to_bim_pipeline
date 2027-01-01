@@ -172,8 +172,29 @@ sbdl_gen writes an SBDL file from a request in plain language, with an LLM behin
 python sbdl_gen/sbdl_gen.py --request "indoor walls, floor and ceiling to IFC, no tables as slabs" --output ./input/room/room_scan_to_bim.json</br>
 python sbdl_gen/sbdl_gen.py --validate ./input/room/room_scan_to_bim.json</br>
 
+# serving
+server/server.py puts an http api over pipeline/app.py. A job is one point cloud, an SBDL (uploaded, a sample under input/ by name, or a request in plain language for sbdl_gen) and the pipelines to run. Jobs wait in a queue and run as their own app.py process, as many at once as there are workers:</br>
+
+```
+python server/server.py --port 8700 --workers 2        # settings in server/server_config.json, api docs at /docs
+curl -F file=@room.pcd -F sample=conference_room1 -F pipeline=pipeline.indoor_rule localhost:8700/jobs
+curl localhost:8700/jobs/<id>                          # queued, running, done or failed, with every stage's exit code and seconds
+curl -o result.zip localhost:8700/jobs/<id>/archive    # the output folder, IFC included
+```
+
+Several pipelines run in the given order, so `-F pipeline=pipeline.pesn_local,pipeline.indoor_ml` labels the points first and builds the IFC with those labels. `-F sbdl=@my_scan_to_bim.json` sends an own SBDL and `-F "request=indoor walls and slabs to IFC"` lets sbdl_gen write one. When the environment variable `SCAN2BIM_API_KEY` is set, calls need it in `X-API-Key`.</br>
+
+pcd_to_seg_ml/pesn_server.py keeps the PointEdgeSegNet checkpoint on the GPU. With `PESN_SERVER` set, pcd_to_seg_ml sends the points there and needs neither torch nor the PESN checkout:</br>
+
+```
+PESN_ROOT=/path/to/point_edge_seg_net /path/to/pesn/python pcd_to_seg_ml/pesn_server.py --port 8701
+PESN_SERVER=http://127.0.0.1:8701 python pipeline/app.py --input_path "./input/conference_room1/*.pcd" --stage pesn_local
+```
+
+The job server passes it to the stages with `"env": {"PESN_SERVER": "http://127.0.0.1:8701"}` in server_config.json. All calls, settings and job files are in [doc/serving.md](./doc/serving.md).</br>
+
 # benchmark
-benchmark/ has an outdoor benchmark on synthetic airborne scans, an indoor benchmark on S3DIS rooms and synthetic rooms, and a benchmark of sbdl_gen over several models. Each runs the stages as the pipeline does and reads their `_log.json`. Setup, all numbers and the statistics are in [doc/benchmark.md](./doc/benchmark.md).</br>
+benchmark/ has an outdoor benchmark on synthetic airborne scans, an indoor benchmark on S3DIS rooms and synthetic rooms, a benchmark of sbdl_gen over several models and one of the two servers. Each runs the stages as the pipeline does and reads their `_log.json`. Setup, all numbers and the statistics are in [doc/benchmark.md](./doc/benchmark.md).</br>
 
 **Outdoor buildings** (`pipeline.outdoor_ground` against `pipeline.outdoor_ndsm`). 24 synthetic scans of 120 x 120 m on flat, hilly and dense ground, each in five settings: clean, 0.2 m vertical noise, 25 % of the points, a 20 % strip removed, and all of it with outliers.
 
@@ -211,6 +232,11 @@ The original extraction holds on flat ground and takes the high end of a slope f
 | llama3.1:8b | 0.50 | 0.58 | 0.23 | 19.8 |
 
 <img width="720" src="./doc/benchmark/sbdl_gen.png"/></br>
+
+**Serving** (`benchmark/bench_serving.py`). pcd_to_seg_ml on the 16 S3DIS rooms takes 10.3 s per room when it starts the model and 5.8 s with the PESN server, at the same accuracy (OA 0.846). A burst of 8 `indoor_rule` jobs runs at 4.3 jobs per minute with one worker, 8.2 with two and 14.6 with four; a job through the server takes 0.3 s longer than app.py alone. Details in [doc/serving.md](./doc/serving.md#measured).
+
+<img width="720" src="./doc/benchmark/serving_pesn.png"/></br>
+<img width="720" src="./doc/benchmark/serving_jobs.png"/></br>
 
 # options and configuration files
 Each stage is a program, and the keys of a stage in the SBDL file are its command line options, so a stage can also be run by itself with `--input`, `--output` and the same parameters. Tunable values and standards are kept out of the code:</br>
@@ -254,6 +280,7 @@ SBDL concept diagram and [UML](./doc/SAD.uml) architecture.</br>
 | v0.6.1 | 2026.11 | A failed stage stops its pipeline. ifcopenshell 0.8 support. Outdoor IFC keeps map coordinates (IfcMapConversion) and ground elevation. Indoor IFC output (IfcWall, IfcSlab, IfcCovering), with planes joined at shared edges and corners (corner_buffer). Options moved to config.json and stage parameters, see [doc/sbdl.md](./doc/sbdl.md). environment.yml and tests. |
 | v0.7 | 2026.11 | Pipe stages after Kang et al. 2020 (Appl. Sci. 10, 7422): RANSAC cylinder extraction (pcd_to_cylinder), straight pipes and elbows with nominal sizes (cylinder_to_pipe), IfcPipeSegment and IfcPipeFitting by mapping rules (geo_to_bim_pipe). Pipe standard and mapping rules are JSON files. pcd_to_clean reads LAS and LAZ. Tiled cylinder search for large clouds. Shape rules on pipe axis angles and length per diameter, stage logs of rejected shapes. MEP sample scan of the KICT zero energy building, see [doc/pipe.md](./doc/pipe.md). |
 | v0.8 | 2027.1 | Outdoor: buildings by height above a ground model (PDAL smrf or grey opening) and base and roof from percentiles of all footprint cells (dtm_to_geo extract_method, height_method, pcd_to_dtm ground_filter). Indoor: tables and shelves kept out of slabs (horizontal_rule), planes split into separate parts (pcd_to_seg cluster_tolerance), segment labels from pcd_to_seg_ml point classes (label_cloud). PointEdgeSegNet model file and docker image for pcd_to_seg_ml. `$output_path/` in stage parameters. Stage logs for pcd_to_dtm, dtm_to_geo, pcd_to_seg and geo_to_bim_indoor. sbdl_gen and benchmarks, see [doc/benchmark.md](./doc/benchmark.md). |
+| v0.9 | 2027.1 | Job server with an http api over the pipeline (server/server.py), PESN server that keeps the checkpoint loaded for pcd_to_seg_ml (pesn_server.py), pipeline_log.json and a nonzero exit code from app.py when a stage fails, see [doc/serving.md](./doc/serving.md). |
 
 <p align="center"><img width="309" src="./doc/indoor_ml.JPG"/><img width="411" src="./doc/indoor_perform1.JPG"/></p>
 
