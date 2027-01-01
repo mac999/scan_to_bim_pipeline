@@ -23,6 +23,10 @@ A stage is a separate program. For `"type": "pcd_to_seg"` the pipeline runs, in 
 
 Every other key of the stage is passed as `--<key> <value>`. The program also receives `--input` and `--output`. The first stage gets the input file; each later stage gets the output prefix of the stage before it, `output/<input name>/<stage>/<stage>`.
 
+In a value, `$output_path/` is replaced by `output/<input name>/`, so a stage can read what another pipeline wrote for the same input, for example `"label_cloud": "$output_path/pcd_to_seg_ml/pcd_to_seg_ml.las"`.
+
+Most stages write `<output>_log.json` with their parameters, counts and run time. The benchmarks in `benchmark/` read these logs.
+
 Keys that are not passed on:
 
 | key | meaning |
@@ -51,7 +55,7 @@ PDAL cannot read a PCD file with a padding field (`_`), which PCL writes and the
 
 ### pcd_to_dtm
 
-Rasterizes a point cloud with PDAL `writers.gdal`. All points are used, so the result is a surface model including buildings.
+Rasterizes a point cloud with PDAL `writers.gdal`. All points are used, so the result is a surface model including buildings. With `ground_filter` `smrf` it also writes `<output>_ground.tif` from the points that PDAL `filters.smrf` marks as ground, on the same grid, which `dtm_to_geo` then uses as the ground model.
 
 | parameter | default | |
 |---|---|---|
@@ -60,15 +64,36 @@ Rasterizes a point cloud with PDAL `writers.gdal`. All points are used, so the r
 | `transform_matrix` | identity | 4x4 row major matrix |
 | `classification` | building | not applied yet |
 | `pdal_pipeline` | | not used. the PDAL pipeline is written next to the output |
+| `ground_filter` | none | `smrf` also writes the ground raster |
+| `ground_suffix` | _ground | file name suffix of the ground raster |
+| `smrf_slope`, `smrf_window`, `smrf_threshold`, `smrf_scalar` | 0.15, 18, 0.5, 1.25 | `filters.smrf` options. the window in meters must be wider than the widest building |
+| `ground_output_type` | min | `writers.gdal` output_type of the ground raster |
+| `ground_window_size` | 0 | cells. fills empty ground cells from their neighbours |
 
 ### dtm_to_geo
 
 Extracts building footprints from the raster and estimates their heights. Writes `.shp`, `.geojson`, `.ply` and `_<output_dataset>`, a CSV with one row per building.
 
+How a cell becomes a building is set by `extract_method`:
+
+- `pixel_threshold`, the default and the original behaviour: the raster is scaled to gray levels 0-255 and every pixel above `extract_pixel_min_value` is kept. The gray levels depend on the lowest and highest cell of the raster, so on sloped ground the high end of the slope is taken for a building.
+- `pixel_range`: pixels between `extract_pixel_min_value` and `extract_pixel_max_value`.
+- `ndsm`: cells between `ndsm_min_height` and `ndsm_max_height` meters above a ground model. The ground model is `<input>_ground.tif` from `pcd_to_dtm --ground_filter smrf` when it lies next to the input, otherwise a grey opening of the surface with a `ndsm_window` wide window, run after removing a plane fitted to the lower half of the surface.
+
+`height_method` `vertex_max`, the default, takes the highest outline vertex inside and around the footprint. `robust` takes the `roof_percentile` of all cells inside the footprint and, with `robust_ground` `ring`, the `ground_percentile` of the cells on the ring around it, or with `dtm` the median of the ground model under the footprint.
+
 | parameter | default | |
 |---|---|---|
+| `extract_method` | pixel_threshold | `pixel_threshold`, `pixel_range` or `ndsm` |
 | `extract_pixel_min_value` | 60 | gray level (0-255) above which a pixel belongs to a building |
-| `extract_pixel_max_value` | 200 | passed to `cv2.threshold` as the output value. it is not an upper bound |
+| `extract_pixel_max_value` | 200 | upper gray level with `pixel_range`. with `pixel_threshold` it is only the output value of `cv2.threshold` |
+| `ndsm_min_height`, `ndsm_max_height` | 3, 80 | meters above the ground model |
+| `ndsm_window` | 20 | meters. opening window when there is no ground raster |
+| `mask_open` | 1 | opening iterations on the ndsm mask, removes thin tree crowns. 0 turns it off |
+| `ground_suffix` | _ground | suffix of the ground raster next to the input |
+| `height_method` | vertex_max | `vertex_max` or `robust` |
+| `roof_percentile`, `ground_percentile` | 50, 10 | percentiles for `robust` |
+| `robust_ground` | ring | `ring` or `dtm` |
 | `remove_area` | 20.0 | footprints smaller than this, in square meters, are dropped |
 | `simplify_factor` | 10.0 | footprint simplification tolerance in pixels |
 | `height_building_offset` | 5.0 | inward buffer in pixels where the roof height is sampled |
@@ -99,6 +124,10 @@ Repeated RANSAC plane extraction. Writes `<output>_@<n>.pcd` per plane.
 | `projection` | true | project the inliers on the plane |
 | `min_points_ratio` | 0.2 | stop when fewer points than this ratio remain |
 | `output_type` | pcd | `pcd` or `json` |
+| `cluster_tolerance` | 0 | meters. above 0 each plane is split into parts further apart than this, for example two rooms whose walls lie in one plane, or desks of one height. 0 keeps one segment per plane |
+| `cluster_min_points` | 50 | parts with fewer points are dropped |
+
+`<output>_log.json` lists the planes and the segments with their points and plane coefficients.
 
 ### pcd_to_clean
 
@@ -125,6 +154,10 @@ Hull of each segment. Writes `<output>_@<n>.pcd` and `.json`.
 
 Labels each segment as wall, floor or ceiling from its normal and height, and writes an IFC file with an `IfcWall`, `IfcSlab` (FLOOR) or `IfcCovering` (CEILING) per segment.
 
+With `horizontal_rule` `absolute`, the default, a level segment below `floor_max_height` is a floor and any other level segment a ceiling, so a table becomes a ceiling. With `relative`, the lowest level segment that is at least `slab_min_area_ratio` of the widest one sets the floor level and the highest such segment the ceiling level. Level segments within `floor_band` or `ceiling_band` of them are floors or ceilings, the others are labeled `other` and not exported.
+
+With `label_cloud`, a las or laz file with a class per point (the output of `pcd_to_seg_ml`) decides the label: the class most of the segment points have within `label_distance`, mapped to wall, floor, ceiling or other by `label_map`. The class names come from the `_log.json` next to the file, or from `label_names`. The rule label is kept when the majority is below `label_min_ratio` or does not fit the plane, a vertical segment is never a floor.
+
 With `corner_buffer` above 0, each segment is fitted to a plane and outlined in it. Where two planes come within the buffer of their intersection line, both outlines are extended or trimmed to that line, and corners are filled out to the point where the edges meet. Each outline is saved as `<output>_@<index>_<label>_polygon.json` (GeoJSON Polygon, 3D), all of them as `<output>_polygon.ply`, and the IFC elements are the outlines extruded by `element_thickness` away from the room center. A plane that crosses another one in its middle (a table top against a wall) is left as it is.
 
 | parameter | default | |
@@ -142,6 +175,19 @@ With `corner_buffer` above 0, each segment is fitted to a plane and outlined in 
 | `output_ifc` | true | |
 | `project_name`, `site_name`, `building_name`, `storey_name` | | IFC names |
 | `log_view` | false | show plots |
+| `horizontal_rule` | absolute | `absolute` or `relative` |
+| `floor_band`, `ceiling_band` | 0.3, 0.3 | meters from the floor and ceiling level, for `relative` |
+| `slab_min_area_ratio` | 0.3 | share of the widest level segment a floor or ceiling needs, for `relative` |
+| `min_room_height` | 1.8 | meters. closer floor and ceiling levels count as one slab |
+| `room_percentile` | 1.0 | lowest and highest points left out when halving the room |
+| `label_cloud` | | las or laz with point classes |
+| `label_names` | | json list of class names by id, when there is no log |
+| `label_map` | label_map.json | class name to wall, floor, ceiling or other, relative to the module |
+| `label_distance` | 0.15 | meters from a segment point to a labeled point |
+| `label_min_ratio` | 0.5 | share of the majority class to replace the rule |
+| `label_samples` | 2000 | segment points looked up per segment |
+
+`<output>_log.json` lists each segment with its rule label, point label and share, and the final label.
 
 ### pcd_to_cylinder
 
@@ -235,9 +281,9 @@ A condition is `[parameter, operator, value]` with the operators `==`, `!=`, `<`
 
 ### pcd_to_seg_ml
 
-Labels every point with a deep learning segmentation model. It reads las, laz, pcd, ply, xyz and pts and writes `<output>.las` or `.laz` with the class id in the `classification` field. No other stage reads the result yet.
+Labels every point with a deep learning segmentation model. It reads las, laz, pcd, ply, xyz and pts and writes `<output>.las` or `.laz` with the class id in the `classification` field. `geo_to_bim_indoor` can read it with `label_cloud`.
 
-The stage needs open3d.ml with torch and runs in the docker image built from `docker/build_docker_open3d`. `cmd` starts the container through `docker/docker_ml_gpu.sh`, which mounts the repository at `/pcd_pl`. `remote_io_root` maps the input and output paths to that mount.
+The stage runs in a docker image: `docker/build_docker_open3d` for framework `open3d_ml`, `docker/build_docker_pesn` for framework `pesn`. `cmd` starts the container through `docker/docker_ml_gpu.sh`, which mounts the repository at `/pcd_pl`. `remote_io_root` maps the input and output paths to that mount.
 
 | parameter | default | |
 |---|---|---|
@@ -264,11 +310,23 @@ The model file names the network and its classes:
 
 | key | |
 |---|---|
-| `framework` | `open3d_ml`, the only one so far |
+| `framework` | `open3d_ml` or `pesn` |
 | `model_config` | Open3D-ML yml of the network. `model.name` and `pipeline.name` select the classes of `open3d.ml.torch` |
 | `ckpt`, `ckpt_url` | checkpoint, downloaded from `ckpt_url` when missing. relative paths are taken from the module |
 | `feature` | input feature next to xyz: `rgb` (0-255) or `normal` (estimated when the cloud has none). must match the checkpoint |
 | `classes` | name and rgb of each class id, in the order of the network output. at most 32, the limit of las point format 3 |
+
+A `pesn` model file (`model_pesn_room.json`) runs PointEdgeSegNet `inference.py --domain <domain>` from `pesn_root` as a separate process, so its modules and torch build stay apart from the pipeline.
+
+| key | |
+|---|---|
+| `pesn_root` | PointEdgeSegNet checkout. the `PESN_ROOT` environment variable wins, the pesn image sets it to `/opt/point_edge_seg_net` |
+| `domain` | domain recipe of the checkout, for example `room` |
+| `ckpt` | checkpoint, relative to `pesn_root` |
+| `protocol`, `batch_size` | passed to `inference.py` |
+| `python` | interpreter for `inference.py`. `PESN_PYTHON` wins, the default is the interpreter of the stage |
+
+The log also lists `class_names` and the seconds the model took per file.
 
 ## pipeline/config.json
 
