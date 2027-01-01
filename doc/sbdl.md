@@ -25,7 +25,7 @@ Every other key of the stage is passed as `--<key> <value>`. The program also re
 
 In a value, `$output_path/` is replaced by `output/<input name>/`, so a stage can read what another pipeline wrote for the same input, for example `"label_cloud": "$output_path/pcd_to_seg_ml/pcd_to_seg_ml.las"`.
 
-Most stages write `<output>_log.json` with their parameters, counts and run time. The benchmarks in `benchmark/` read these logs.
+Most stages write `<output>_log.json` with their parameters, counts and run time. The benchmarks in `benchmark/` read these logs. `pipeline/app.py` writes `pipeline_log.json` in the output folder of each input with the exit code and seconds of every stage, and exits with 1 when a stage failed.
 
 Keys that are not passed on:
 
@@ -325,8 +325,11 @@ A `pesn` model file (`model_pesn_room.json`) runs PointEdgeSegNet `inference.py 
 | `ckpt` | checkpoint, relative to `pesn_root` |
 | `protocol`, `batch_size` | passed to `inference.py` |
 | `python` | interpreter for `inference.py`. `PESN_PYTHON` wins, the default is the interpreter of the stage |
+| `server`, `server_timeout` | url of a running `pesn_server.py` and the seconds to wait for one file (1800). the `PESN_SERVER` environment variable wins. with a server the stage needs neither the checkout nor torch |
 
-The log also lists `class_names` and the seconds the model took per file.
+`pesn_server.py` loads the checkpoint once and labels the clouds sent to it, so the stage does not start python, import torch and load the checkpoint for every file. It runs with the python of the PESN environment and checks that its classes match the model file before the first file. See doc/serving.md.
+
+The log also lists `class_names`, the seconds the model took per file and `backend` (`pesn`, `open3d_ml` or the server url).
 
 ## pipeline/config.json
 
