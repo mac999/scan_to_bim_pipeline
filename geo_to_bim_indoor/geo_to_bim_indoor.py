@@ -4,7 +4,7 @@
 # desc: if alpha = 0 then convex. if alpha = 2.0 then concave. if alpha = 3.5 then loss shape  
 # ref: https://pypi.org/project/alphashape/
 
-import os, sys, argparse, alphashape, json, glob
+import os, sys, argparse, alphashape, json, glob, time
 import numpy as np
 import matplotlib.pyplot as plt
 import open3d as o3d
@@ -18,6 +18,11 @@ import plane_polygon
 sys.path.insert(0, os.path.dirname(os.getcwd()))
 
 args = None
+room_range = None   # (floor z, ceiling z) for horizontal_rule relative. either can be None
+point_labels = None   # (kd tree, class name per point) of the labeled cloud from pcd_to_seg_ml
+
+def is_vertical(angle):
+    return np.deg2rad(args.wall_min_angle) <= angle <= np.deg2rad(args.wall_max_angle)
 
 def get_obj_type(poly):
     # rule. DL.
@@ -28,9 +33,18 @@ def get_obj_type(poly):
     centroid = np.mean(poly, axis=0)
 
     params = {}
-    if angle >= np.deg2rad(args.wall_min_angle) and angle <= np.deg2rad(args.wall_max_angle):
+    if is_vertical(angle):
         label = 'wall'
         params = {'height': args.wall_height}
+    elif args.horizontal_rule == 'relative' and room_range is not None:
+        # level surfaces between floor and ceiling (tables, shelves, sills) are not slabs
+        floor_z, ceiling_z = room_range
+        if floor_z is not None and abs(centroid[2] - floor_z) <= args.floor_band:
+            label = 'floor'
+        elif ceiling_z is not None and abs(centroid[2] - ceiling_z) <= args.ceiling_band:
+            label = 'ceiling'
+        else:
+            label = 'other'
     else:
         if centroid[2] < args.floor_max_height:   # z coordinate is the height axis
             label = 'floor'
@@ -38,6 +52,76 @@ def get_obj_type(poly):
             label = 'ceiling'
 
     return label, params
+
+def get_room_range(files):
+    # the floor is the lowest wide level segment, the ceiling the highest. wide means at least
+    # slab_min_area_ratio of the widest level segment, so desks or shelves sharing one plane do not count.
+    # the highest points are no ceiling level: walls often reach above a suspended ceiling
+    level = []
+    for f in files:
+        p = np.asarray(o3d.io.read_point_cloud(f).points)
+        if len(p) < 3:
+            continue
+        angle = scan_to_bim_lib.get_angle_between_vector(scan_to_bim_lib.get_normal_vector(p), base=[0, 0, 1])
+        if is_vertical(angle):
+            continue
+        try:
+            area = ConvexHull(p[:, :2]).volume   # the volume of a 2d hull is its area
+        except Exception:
+            continue
+        level.append((float(np.median(p[:, 2])), area))
+    if not level:
+        return None, None
+    widest = max(a for z, a in level)
+    wide = sorted(z for z, a in level if a >= args.slab_min_area_ratio * widest)
+    floor_z, ceiling_z = wide[0], wide[-1]
+    if len(wide) == 1 or ceiling_z - floor_z < args.min_room_height:
+        # one slab only. it is the floor if it lies in the lower half of all points
+        z = np.concatenate([np.asarray(o3d.io.read_point_cloud(f).points)[:, 2] for f in files])
+        middle = (np.percentile(z, args.room_percentile) + np.percentile(z, 100 - args.room_percentile)) / 2
+        return (floor_z, None) if floor_z < middle else (None, ceiling_z)
+    return floor_z, ceiling_z
+
+def load_point_labels(fname):
+    # class names are taken from the pcd_to_seg_ml log next to the cloud, or from --label_names
+    import laspy
+    from scipy.spatial import cKDTree
+    las = laspy.read(fname)
+    names = json.loads(args.label_names) if args.label_names else None
+    log_file = os.path.splitext(fname)[0] + '_log.json'
+    if names is None and os.path.isfile(log_file):
+        with open(log_file) as f:
+            names = json.load(f).get('class_names')
+    if names is None:
+        raise ValueError(f'class names of {fname} are unknown. give --label_names')
+    with open(module_path(args.label_map)) as f:
+        label_map = json.load(f)
+    classes = np.asarray([label_map.get(n, 'other') for n in names] + ['other'])
+    ids = np.clip(np.asarray(las.classification, dtype=np.int64), 0, len(names))
+    print(f'{len(ids)} labeled points from {fname}')
+    return cKDTree(np.c_[las.x, las.y, las.z]), classes[ids]
+
+def module_path(path):
+    # a relative label map is taken from this module
+    return path if os.path.isabs(path) else os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
+
+def get_ml_label(points, angle):
+    # majority of the labeled points near the segment. the label must fit the orientation of the plane,
+    # a vertical segment is never a floor. returns (label, share) or (None, share) to keep the rule
+    tree, classes = point_labels
+    step = max(1, len(points) // args.label_samples)
+    dist, index = tree.query(points[::step], distance_upper_bound=args.label_distance)
+    near = np.isfinite(dist)
+    if near.sum() == 0:
+        return None, 0.0
+    names, counts = np.unique(classes[index[near]], return_counts=True)
+    best = names[np.argmax(counts)]
+    share = counts.max() / near.sum()
+    if share < args.label_min_ratio:
+        return None, float(share)
+    if (best == 'wall') != is_vertical(angle) and best != 'other':
+        return None, float(share)
+    return str(best), float(share)
 
 def get_alpha_shape(input_poly, ratio):
     alpha_shape = alphashape.alphashape(input_poly, ratio) # indoor detail convex polygon = 0.7 # convex - concave hull
@@ -173,6 +257,14 @@ def geo_to_obj(infile, outfilename):
     pcd = o3d.io.read_point_cloud(infile)
     poly = np.asarray(pcd.points)
     label, params = get_obj_type(poly)    
+    rule_label, ml_label, share = label, None, 0.0
+    if point_labels is not None:
+        angle = scan_to_bim_lib.get_angle_between_vector(scan_to_bim_lib.get_normal_vector(poly), base=[0, 0, 1])
+        ml_label, share = get_ml_label(poly, angle)
+        if ml_label is not None:
+            label = ml_label
+    record = {'file': os.path.basename(infile), 'points': len(poly), 'centroid_z': round(float(poly[:, 2].mean()), 3),
+              'rule_label': rule_label, 'ml_label': ml_label, 'ml_share': round(share, 3), 'label': label}
 
     bound2d = get_alpha_shape(poly, args.alpha)
     bound3d = np.asarray(bound2d)
@@ -193,7 +285,7 @@ def geo_to_obj(infile, outfilename):
     # save mesh file
     save_mesh_data(outfilename + "_" + label, plane3d)
 
-    return label, plane3d, obb
+    return label, plane3d, obb, record
 
 def save_polygon_data(outfilename, ring):
     ring = [[float(c) for c in p] for p in ring]
@@ -261,23 +353,46 @@ def main():
     parser.add_argument('--site_name', type=str, default='My Site', required=False)
     parser.add_argument('--building_name', type=str, default='My Building', required=False)
     parser.add_argument('--storey_name', type=str, default='My Storey', required=False)
+    # absolute is the original rule: a level segment below floor_max_height is a floor, any other a ceiling.
+    # relative: near the level of the widest low segment a floor, near the widest high one a ceiling,
+    # other level segments are other and not exported
+    parser.add_argument('--horizontal_rule', type=str, default='absolute', choices=['absolute', 'relative'], required=False)
+    parser.add_argument('--floor_band', type=float, default=0.3, required=False)   # meters from the floor level
+    parser.add_argument('--ceiling_band', type=float, default=0.3, required=False)   # meters from the ceiling level
+    parser.add_argument('--room_percentile', type=float, default=1.0, required=False)   # lowest and highest points left out when halving the room
+    parser.add_argument('--slab_min_area_ratio', type=float, default=0.3, required=False)   # of the widest level segment, for floor and ceiling
+    parser.add_argument('--min_room_height', type=float, default=1.8, required=False)   # meters between floor and ceiling
+    # point classes from pcd_to_seg_ml. e.g. "$output_path/pcd_to_seg_ml/pcd_to_seg_ml.las" from an earlier pipeline run
+    parser.add_argument('--label_cloud', type=str, default='', required=False)
+    parser.add_argument('--label_names', type=str, default='', required=False)   # json list of class names by id, when there is no log
+    parser.add_argument('--label_map', type=str, default='label_map.json', required=False)   # class name to wall, floor, ceiling or other
+    parser.add_argument('--label_distance', type=float, default=0.15, required=False)   # meters from a segment point to a labeled point
+    parser.add_argument('--label_min_ratio', type=float, default=0.5, required=False)   # share of the majority class to replace the rule
+    parser.add_argument('--label_samples', type=int, default=2000, required=False)   # segment points looked up per segment
 
-    global args
+    global args, room_range, point_labels
     args = parser.parse_args() # ["--input", "/home/ktw/Projects/pcd_pl/output/seg_to_geo", "--output", "/home/ktw/Projects/pcd_pl/output/geo_to_obj"])
+    start = time.time()
 
     files = glob.glob(args.input + "*.pcd")
     print(files)
+    if args.horizontal_rule == 'relative' and files:
+        room_range = get_room_range(files)
+        print(f'floor {room_range[0]}, ceiling {room_range[1]}')
+    if args.label_cloud:
+        point_labels = load_point_labels(args.label_cloud)
 
-    labels, plane3ds, obbs, outfilenames = [], [], [], []
+    labels, plane3ds, obbs, outfilenames, records = [], [], [], [], []
     for index, infile in enumerate(files):
         outfilename = scan_to_bim_lib.get_pcd_index_filepath(args.output, infile)
         outfilename, ext = os.path.splitext(outfilename)
 
-        label, plane3d, obb = geo_to_obj(infile, outfilename)
+        label, plane3d, obb, record = geo_to_obj(infile, outfilename)
         outfilenames.append(outfilename)
         labels.append(label)
         plane3ds.append(plane3d)
         obbs.append(obb)
+        records.append(record)
 
     meshes = None
     if args.corner_buffer > 0 and len(files):
@@ -285,6 +400,13 @@ def main():
 
     if args.output_ifc and len(obbs):
         save_ifc(args.output + '.ifc', labels, obbs, meshes)
+
+    counts = {l: labels.count(l) for l in sorted(set(labels))}
+    log = {'stage': 'geo_to_bim_indoor', 'parameters': vars(args), 'segments': len(files), 'labels': counts,
+           'ifc_elements': sum(n for l, n in counts.items() if l in IFC_CLASS),
+           'room_range': room_range, 'seconds': round(time.time() - start, 2), 'segment_list': records}
+    with open(args.output + '_log.json', 'w') as f:
+        json.dump(log, f, indent=1)
 
 if __name__ == '__main__':
     main()

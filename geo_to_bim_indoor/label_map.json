@@ -1,0 +1,10 @@
+{
+    "wall": "wall",
+    "window": "wall",
+    "door": "wall",
+    "board": "wall",
+    "column": "wall",
+    "floor": "floor",
+    "ceiling": "ceiling",
+    "beam": "ceiling"
+}
