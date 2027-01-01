@@ -102,3 +102,56 @@ def test_missing_input_fails(tmp_path):
     ret = run_module('pcd_to_seg_ml/pcd_to_seg_ml.py', '--input', tmp_path / 'none', '--output', tmp_path / 'seg')
     assert ret.returncode == 1
     assert 'no point cloud file' in ret.stdout
+
+FAKE_PESN = """import argparse, laspy, numpy as np
+p = argparse.ArgumentParser()
+for a in ['--domain', '-m', '-i', '-o', '--protocol', '--batch_size']:
+    p.add_argument(a)
+p.add_argument('--no_vis', action='store_true')
+a = p.parse_args()
+las = laspy.read(a.i)
+z = np.asarray(las.z)
+las.classification = np.where(z < 0.5, 1, np.where(z > 2.5, 0, 2)).astype(np.uint8)
+las.write(a.o)
+open('called_from_root', 'w').write(a.domain)
+"""
+
+def fake_pesn_root(tmp_path):
+    root = tmp_path / 'pesn'
+    os.makedirs(root / 'logs')
+    (root / 'inference.py').write_text(FAKE_PESN)
+    (root / 'logs' / 'model.pth').write_bytes(b'')
+    return root
+
+def test_pesn_model_runs_inference_from_its_root(tmp_path, monkeypatch):
+    import laspy
+    m = stage()
+    root = fake_pesn_root(tmp_path)
+    monkeypatch.setenv('PESN_ROOT', str(root))
+    model = dict(m.load_model_file('model_pesn_room.json'), ckpt='logs/model.pth')
+    points, colors = room_points()
+    infile = write_colored_pcd(tmp_path / 'room.pcd', points, colors)
+    results = m.segment_files([infile], str(tmp_path / 'seg'), model, m.load_predictor(model))
+    las = laspy.read(str(tmp_path / 'seg.las'))
+    assert (np.asarray(las.classification) == by_height(points, None)).all()
+    assert (root / 'called_from_root').read_text() == 'room'
+    assert results[0]['classes']['wall'] == (by_height(points, None) == 2).sum()
+
+def test_pesn_model_needs_its_checkout(tmp_path, monkeypatch):
+    m = stage()
+    monkeypatch.setenv('PESN_ROOT', str(tmp_path / 'missing'))
+    model = m.load_model_file('model_pesn_room.json')
+    with pytest.raises(ValueError, match='PointEdgeSegNet not found'):
+        m.load_predictor(model)
+
+def test_log_lists_the_class_names(tmp_path, monkeypatch):
+    root = fake_pesn_root(tmp_path)
+    model = write_json(tmp_path / 'model.json', dict(stage().load_model_file('model_pesn_room.json'), ckpt='logs/model.pth', pesn_root=str(root)))
+    points, colors = room_points()
+    write_colored_pcd(tmp_path / 'room.pcd', points, colors)
+    ret = run_module('pcd_to_seg_ml/pcd_to_seg_ml.py', '--input', tmp_path / 'room', '--output', tmp_path / 'seg', '--model', model)
+    assert ret.returncode == 0, ret.stdout + ret.stderr
+    with open(tmp_path / 'seg_log.json') as f:
+        log = json.load(f)
+    assert log['class_names'][:3] == ['ceiling', 'floor', 'wall']
+    assert log['files'][0]['seconds'] >= 0

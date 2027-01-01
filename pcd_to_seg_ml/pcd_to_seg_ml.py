@@ -1,15 +1,16 @@
 # title: pcd to seg ml
 # author: taewook kang
-# version: 1.1.0
+# version: 1.2.0
 # email: laputa99999@gmail.com
-# date: 2023.9.1, 2026.11
+# date: 2023.9.1, 2026.11, 2027.1
 # desc: labels every point of the input clouds with a deep learning segmentation model and writes
 #       <output>.las (or .laz) with the class id in the classification field and the class color as rgb.
 #       the model, checkpoint, input feature and classes come from the --model file.
 #       <output>_log.json lists the parameters and the point count of each class.
-#       needs open3d.ml with torch, so it runs in the docker image of docker/build_docker_open3d
+#       framework open3d_ml needs open3d.ml with torch (docker/build_docker_open3d). framework pesn runs
+#       PointEdgeSegNet inference.py --domain from pesn_root as a separate process (docker/build_docker_pesn)
 
-import os, sys, json, glob, argparse, urllib.request
+import os, sys, json, glob, argparse, subprocess, tempfile, time, urllib.request
 import numpy as np
 import open3d as o3d
 lib_path = os.path.dirname(os.path.abspath(__file__)) + "/../lib"
@@ -23,10 +24,12 @@ def resolve(path):
     # relative paths are taken from this module
     return path if os.path.isabs(path) else os.path.join(MODULE_PATH, path)
 
+FRAMEWORKS = ('open3d_ml', 'pesn')
+
 def load_model_file(fname):
     with open(resolve(fname)) as f:
         model = json.load(f)
-    if model.get('framework') != 'open3d_ml':
+    if model.get('framework') not in FRAMEWORKS:
         raise ValueError('unsupported framework: ' + str(model.get('framework')))
     if model.get('feature') not in ('rgb', 'normal'):
         raise ValueError('unsupported feature: ' + str(model.get('feature')))
@@ -53,7 +56,52 @@ def download(url, fname):
     urllib.request.urlretrieve(url, fname + '.part')
     os.replace(fname + '.part', fname)
 
+def pesn_root(model):
+    # PESN_ROOT wins over the model file, so one model file serves the docker image and a local checkout
+    root = os.environ.get('PESN_ROOT') or model.get('pesn_root', '')
+    if not root or not os.path.isfile(os.path.join(resolve(root), 'inference.py')):
+        raise ValueError(f'PointEdgeSegNet not found at "{root}". set PESN_ROOT or pesn_root in the model file')
+    return resolve(root)
+
+def write_las_input(fname, points, feat):
+    import laspy
+    header = laspy.LasHeader(point_format=3, version='1.2')
+    header.offsets = points.min(axis=0)
+    header.scales = [0.001, 0.001, 0.001]
+    las = laspy.LasData(header)
+    las.x, las.y, las.z = points[:, 0], points[:, 1], points[:, 2]
+    rgb = (np.clip(feat, 0, 255) * 257).astype(np.uint16)	# feat is 0-255 rgb, pesn reads 16 bit las colors
+    las.red, las.green, las.blue = rgb[:, 0], rgb[:, 1], rgb[:, 2]
+    las.write(fname)
+
+def load_pesn_predictor(model):
+    import laspy
+    root = pesn_root(model)
+    python = os.environ.get('PESN_PYTHON') or model.get('python') or sys.executable
+    ckpt = model['ckpt'] if os.path.isabs(model['ckpt']) else os.path.join(root, model['ckpt'])
+    if not os.path.isfile(ckpt):
+        raise ValueError('checkpoint not found: ' + ckpt)
+
+    def predict(points, feat):
+        with tempfile.TemporaryDirectory() as tmp:
+            infile, outfile = os.path.join(tmp, 'input.las'), os.path.join(tmp, 'segmented.las')
+            write_las_input(infile, points, feat)
+            cmd = [python, 'inference.py', '--domain', model['domain'], '-m', ckpt, '-i', infile, '-o', outfile,
+                   '--protocol', model.get('protocol', 'single'), '--no_vis']
+            if model.get('batch_size'):
+                cmd += ['--batch_size', str(model['batch_size'])]
+            ret = subprocess.run(cmd, cwd=root)	# inference.py imports its modules from its own folder
+            if ret.returncode != 0:
+                raise RuntimeError(f'pesn inference failed with exit code {ret.returncode}')
+            labels = np.asarray(laspy.read(outfile).classification, dtype=np.int64)
+        if len(labels) != len(points):
+            raise RuntimeError(f'pesn returned {len(labels)} labels for {len(points)} points')
+        return labels
+    return predict
+
 def load_predictor(model):
+    if model['framework'] == 'pesn':
+        return load_pesn_predictor(model)
     import torch
     import open3d.ml as _ml3d
     import open3d.ml.torch as ml3d
@@ -106,12 +154,14 @@ def segment_files(files, output, model, predict, output_format='las', color='cla
         print('segment ', infile)
         pcd = scan_to_bim_lib.read_point_cloud(infile)
         points, feat = get_features(pcd, model['feature'])
+        t0 = time.time()
         labels = np.asarray(predict(points, feat)).astype(np.int64)
+        seconds = time.time() - t0
         outfile = scan_to_bim_lib.get_pcd_index_filepath(output, infile, '.' + output_format)
         write_labeled(outfile, infile, pcd, labels, classes, color)
         os.chmod(outfile, 0o666)     # written by root in the container
         counts = np.bincount(labels, minlength=len(classes))
-        results.append({'input': infile, 'output': outfile, 'points': len(labels),
+        results.append({'input': infile, 'output': outfile, 'points': len(labels), 'seconds': round(seconds, 2),
                         'classes': {c['name']: int(n) for c, n in zip(classes, counts)}})
         print('save ', outfile)
     return results
@@ -136,7 +186,8 @@ def main():
     print('model = ', model['name'])
     results = segment_files(files, args.output, model, load_predictor(model), args.output_format, args.color)
 
-    log = {'stage': 'pcd_to_seg_ml', 'parameters': vars(args), 'model': model['name'], 'files': results}
+    log = {'stage': 'pcd_to_seg_ml', 'parameters': vars(args), 'model': model['name'],
+           'class_names': [c['name'] for c in model['classes']], 'files': results}
     with open(args.output + '_log.json', 'w') as f:
         json.dump(log, f, indent=1)
     os.chmod(args.output + '_log.json', 0o666)
