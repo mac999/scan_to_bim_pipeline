@@ -86,6 +86,20 @@ def test_geo_to_bim_indoor_writes_ifc_elements(tmp_path):
         assert e.Representation is not None
         assert e.ContainedInStructure
 
+def test_wall_projected_exactly_on_its_plane_does_not_stop_the_stage(tmp_path):
+    # pcd_to_seg projects the points on the plane. a vertical wall then lies on one line seen from above,
+    # and the convex hull of alphashape is a line string, not a polygon
+    os.makedirs(tmp_path / 'seg_to_geo')
+    write_pcd(tmp_path / 'seg_to_geo' / 'seg_to_geo_@0.pcd', plane_points([0, 0, 0], [5, 0, 0], [0, 4, 0]))
+    write_pcd(tmp_path / 'seg_to_geo' / 'seg_to_geo_@1.pcd', plane_points([0, 0, 0], [5, 0, 0], [0, 0, 3], noise=0.0))
+    os.makedirs(tmp_path / 'geo_to_bim_indoor')
+    ret = run_module('geo_to_bim_indoor/geo_to_bim_indoor.py',
+                     '--input', str(tmp_path / 'seg_to_geo' / 'seg_to_geo'),
+                     '--output', tmp_path / 'geo_to_bim_indoor' / 'geo_to_bim_indoor',
+                     *INDOOR_ARGS, cwd=tmp_path)
+    assert ret.returncode == 0, ret.stdout + ret.stderr
+    assert os.path.isfile(tmp_path / 'geo_to_bim_indoor' / 'geo_to_bim_indoor_@1_wall.json')
+
 def test_pcd_to_clean_reads_point_clouds_only(tmp_path):
     write_pcd(tmp_path / 'seg_@0.pcd', plane_points([0, 0, 0], [2, 0, 0], [0, 2, 0]))
     (tmp_path / 'seg_log.json').write_text('{"stage": "pcd_to_seg"}')

@@ -62,8 +62,10 @@ def get_alpha_shape(input_poly, ratio):
                 poly = list(p.exterior.coords)
             elif len(poly) < len(p.exterior.coords):
                 poly = list(p.exterior.coords)
-    else:
+    elif hasattr(alpha_shape, 'exterior'):
         poly = list(alpha_shape.exterior.coords)  # if 2D polygon model
+    else:
+        poly = list(alpha_shape.coords)   # points on one line give a line string or a point
     return poly
 
 def save_data(outfilename, shp, plane3d, obb):
@@ -174,7 +176,10 @@ def geo_to_obj(infile, outfilename):
 
     bound2d = get_alpha_shape(poly, args.alpha)
     bound3d = np.asarray(bound2d)
-    obb = o3d.geometry.OrientedBoundingBox.create_from_points(pcd.points)
+    try:
+        obb = o3d.geometry.OrientedBoundingBox.create_from_points(pcd.points)
+    except RuntimeError:   # points exactly on a plane, as pcd_to_seg projects them, are a flat hull for qhull
+        obb = o3d.geometry.OrientedBoundingBox.create_from_points(pcd.points, robust=True)
     box3d = obb.get_box_points()
     plane3d = np.asarray(box3d)
     obb3d = np.asarray(box3d)
