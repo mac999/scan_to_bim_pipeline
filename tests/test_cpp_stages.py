@@ -1,4 +1,4 @@
-import os, glob, subprocess
+import os, glob, json, subprocess
 import numpy as np
 from conftest import ROOT, requires_build, requires_open3d
 from fixtures import plane_points, write_pcd
@@ -23,6 +23,27 @@ def test_pcd_to_seg_finds_each_plane(tmp_path):
                   '--iteration', 1000, '--threshold', 0.05, '--projection', 'true', '--min_points_ratio', 0.05)
     assert ret.returncode == 0, ret.stdout + ret.stderr
     assert len(glob.glob(str(tmp_path / 'pcd_to_seg_@*.pcd'))) == 3
+
+def write_split_wall(path):
+    # one plane with a 1 m gap, like the wall on both sides of an open door
+    pts = np.vstack([plane_points([0, 0, 0], [2, 0, 0], [0, 0, 3], nu=40, nv=60),
+                     plane_points([3, 0, 0], [2, 0, 0], [0, 0, 3], nu=40, nv=60, seed=1)])
+    return write_pcd(path, pts)
+
+def test_pcd_to_seg_splits_a_plane_into_parts(tmp_path):
+    write_split_wall(tmp_path / 'wall.pcd')
+    common = ['--input', tmp_path / 'wall.pcd', '--iteration', 500, '--threshold', 0.05, '--min_points_ratio', 0.05]
+    ret = run_bin('pcd_to_seg', *common, '--output', tmp_path / 'whole')
+    assert ret.returncode == 0, ret.stdout + ret.stderr
+    assert len(glob.glob(str(tmp_path / 'whole_@*.pcd'))) == 1
+    ret = run_bin('pcd_to_seg', *common, '--output', tmp_path / 'split', '--cluster_tolerance', 0.3, '--cluster_min_points', 20)
+    assert ret.returncode == 0, ret.stdout + ret.stderr
+    assert len(glob.glob(str(tmp_path / 'split_@*.pcd'))) == 2
+    with open(tmp_path / 'split_log.json') as f:
+        log = json.load(f)
+    assert (log['planes'], log['segments']) == (1, 2)
+    assert [s['plane'] for s in log['segment_list']] == [0, 0]
+    assert sum(s['points'] for s in log['segment_list']) + log['dropped_points'] == 4800
 
 def test_pcd_to_seg_reports_unknown_option(tmp_path):
     write_room(tmp_path / 'room.pcd')
