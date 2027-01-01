@@ -1,0 +1,7 @@
+{
+    "output_dir": "output/benchmark/sbdl_gen",
+    "sbdl_gen_config": "sbdl_gen/sbdl_gen_config.json",
+    "prompts": "benchmark/sbdl_prompts.json",
+    "models": ["qwen2.5-coder:14b", "qwen2.5-coder:32b", "qwen3:14b", "llama3.1:8b", "gemma2:9b", "exaone3.5:7.8b"],
+    "overrides": {}
+}
