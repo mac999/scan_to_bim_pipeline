@@ -36,6 +36,12 @@ ifcopenshell>=0.7.0
 tqdm>=4.65
 PyYAML>=6.0
 
+# job server (server/server.py)
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
+httpx>=0.27
+
 # --- optional: deep learning based segmentation (pcd_to_seg_ml) ---
 # Open3D-ML requires a matching torch build. Refer to
 # https://github.com/isl-org/Open3D-ML#installation for the tested combination.

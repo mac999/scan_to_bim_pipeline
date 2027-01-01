@@ -42,6 +42,10 @@ dependencies:
   - ifcopenshell
   - tqdm
   - pyyaml
+  - fastapi          # server/server.py
+  - uvicorn
+  - python-multipart
+  - httpx            # fastapi test client
   - pytest
   - pip
   - pip:
